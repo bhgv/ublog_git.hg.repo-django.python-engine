@@ -42,9 +42,11 @@ def staged_repo_name(path):
         return name
 
 
-def staged_deletions():
-    for entry in sorted(os.listdir(repo_home)):
-        path = os.path.join(repo_home, entry)
+def staged_deletions(root=repo_home):
+    if not os.path.isdir(root):
+        return
+    for entry in sorted(os.listdir(root)):
+        path = os.path.join(root, entry)
         if not STAGING_PATTERN.match(entry) or os.path.islink(path) or not os.path.isdir(path):
             continue
         try:
@@ -55,10 +57,10 @@ def staged_deletions():
         yield dict(directory=entry, name=staged_repo_name(path), bytes=size)
 
 
-def finish_staged_deletion(entry):
+def finish_staged_deletion(entry, root=repo_home):
     if not entry or not STAGING_PATTERN.match(entry):
         raise ValueError('Invalid staging directory.')
-    path = os.path.join(repo_home, entry)
+    path = os.path.join(root, entry)
 
     with repo_lock('deletion-cleanup'):
         if not os.path.lexists(path):

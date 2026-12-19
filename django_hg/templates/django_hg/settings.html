@@ -1,0 +1,36 @@
+{% extends 'klaus/skeleton.html' %}
+{% load url from future %}
+{% block title %}{{ repository.name }} settings{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/css/klaus/klaus.css">
+<nav><a href="{% url 'hg-list' %}">Hg Repos</a> » <a href="{{ repository.get_absolute_url }}">{{ repository.name }}</a> » Settings</nav>
+<form method="post">
+    {% csrf_token %}
+    <input type="hidden" name="version" value="{{ version }}">
+    <input type="hidden" name="action" value="update">
+    <h3>Permissions</h3>
+    <p><label><input type="checkbox" name="public"{% if repository.anonymous_access %} checked{% endif %}> Allow anonymous reading</label></p>
+    <p><label for="hg-summary">Summary</label> <input id="hg-summary" name="summary" maxlength="255" value="{{ repository.summary|default_if_none:'' }}" style="width: 75%;"></p>
+    <p>One username per line.</p>
+    <table style="width: 100%;">
+        <tr><th><label for="hg-owners">Owners</label></th><td><textarea style="width: 99%;" id="hg-owners" name="owners">{{ owners }}</textarea></td></tr>
+        <tr><th><label for="hg-readers">Readers</label></th><td><textarea style="width: 99%;" id="hg-readers" name="readers">{{ readers }}</textarea></td></tr>
+        <tr><th><label for="hg-writers">Writers</label></th><td><textarea style="width: 99%;" id="hg-writers" name="writers">{{ writers }}</textarea></td></tr>
+    </table>
+    <p><button type="submit">Update Settings</button></p>
+</form>
+<div style="margin: 12em 0 2em; text-align: center;">
+    <button type="button" onclick="document.getElementById('delete-hg-dialog').showModal()">Delete this Hg</button>
+</div>
+<dialog id="delete-hg-dialog" aria-labelledby="delete-hg-title">
+    <h3 id="delete-hg-title">Delete <strong>{{ repository.name }}</strong>?</h3>
+    <p>This permanently deletes this repository and its saved settings.</p>
+    <form method="post">
+        {% csrf_token %}
+        <input type="hidden" name="version" value="{{ version }}">
+        <input type="hidden" name="action" value="delete">
+        <button type="button" autofocus onclick="this.form.parentNode.close()">Cancel</button>
+        <button type="submit">Delete this Hg</button>
+    </form>
+</dialog>
+{% endblock %}

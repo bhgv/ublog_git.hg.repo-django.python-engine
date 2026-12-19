@@ -1,0 +1,81 @@
+{% extends 'klaus/skeleton.html' %}
+{% load url from future %}
+{% block title %}{{ repository.name }}{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/css/klaus/klaus.css">
+<nav>
+    <a href="{% url 'hg-list' %}">Hg Repos</a> »
+    <a href="{{ repository.get_absolute_url }}">{{ repository.name }}</a>
+    {% if branch %} / {{ branch }}{% endif %} »
+    {% if can_manage %} [ <a href="{% url 'hg-settings' name=repository.name %}">Settings</a> ]{% endif %}
+    {% if not empty %}
+    <span class="branch-selector">
+        <span>{{ branch }}</span>
+        <div><ul class="branches">
+            {% for label, node in branches %}
+            <li><a href="{% url 'hg-repo-action-rev' name=repository.name action='overview' rev=node %}">{{ label }}</a></li>
+            {% endfor %}
+        </ul></div>
+    </span>
+    {% endif %}
+</nav>
+<p><code>hg clone {{ clone_url }}</code></p>
+{% if empty %}
+<p>No commits yet.</p>
+{% else %}
+<nav><a href="{% url 'hg-repo-action-rev' name=repository.name action='browse' rev=rev %}">Browse</a> ·
+     <a href="{% url 'hg-repo-action-rev' name=repository.name action='history' rev=rev %}">History</a></nav>
+{% if directory %}
+<section{% if action == 'overview' %} style="float: left; width: 35%;"{% endif %}>
+    <h2>Tree @{{ branch }}{% if path %} / {{ path }}{% endif %}</h2>
+    {% if path %}
+    <a href="{% if parent_dir %}{% url 'hg-repo-action-rev-path' name=repository.name action='browse' rev=rev path=parent_dir %}{% else %}{% url 'hg-repo-action-rev' name=repository.name action='browse' rev=rev %}{% endif %}">Parent directory</a>
+    {% endif %}
+    <ul>
+        {% for entry in entries %}
+        <li><a href="{% url 'hg-repo-action-rev-path' name=repository.name action='browse' rev=rev path=entry.path %}">{{ entry.name }}{% if entry.directory %}/{% endif %}</a></li>
+        {% empty %}<li>No files.</li>{% endfor %}
+    </ul>
+</section>
+{% endif %}
+{% if action == 'overview' or action == 'history' or action == 'log' or action == 'changesets' and not commit %}
+<section{% if action == 'overview' %} style="float: right; width: 60%;"{% endif %}>
+    <h2>Commit History{% if path %} / {{ path }}{% endif %}</h2>
+    <form method="get">
+        <input type="search" name="q" value="{{ query }}" aria-label="Search history">
+        <button type="submit">Search history</button>
+    </form>
+    <ol>
+        {% for item in commits %}
+        <li class="topics"><a class="commit" href="{% url 'hg-repo-action-rev' name=repository.name action='commit' rev=item.node %}">
+            {{ item.message|linebreaksbr }} <span>{{ item.author }} · {{ item.date|timesince }}</span>
+        </a></li>
+        {% empty %}<li>No matching commits.</li>{% endfor %}
+    </ol>
+    {% if previous %}<a href="?page={{ previous }}&amp;q={{ query|urlencode }}">Newer commits</a>{% endif %}
+    {% if next_page %}<a href="?page={{ next_page }}&amp;q={{ query|urlencode }}">Older commits</a>{% endif %}
+</section>
+{% endif %}
+{% if file %}
+<section>
+    <h2>{{ path }}</h2>
+    <p>{{ size|filesizeformat }} · <a href="{% url 'hg-repo-action-rev-path' name=repository.name action='raw' rev=rev path=path %}">Download</a> ·
+    <a href="{% url 'hg-repo-action-rev-path' name=repository.name action='log' rev=rev path=path %}">History</a></p>
+    {% if preview_available %}<pre>{{ preview }}</pre>{% else %}<p>Preview unavailable. Download the file to view it.</p>{% endif %}
+</section>
+{% endif %}
+{% if commit %}
+<section>
+    <h2>Changeset {{ commit.rev }} · {{ commit.node|slice:':12' }}</h2>
+    <p>{{ commit.author }} · {{ commit.date }}</p>
+    <p>{{ commit.message|linebreaksbr }}</p>
+    {% for change in changes %}
+    <h3>{{ change.path }}</h3>
+    <p>{% if change.old %}<a href="{% url 'hg-repo-action-rev-path' name=repository.name action='raw' rev=parent path=change.path %}">Previous version</a>{% endif %}
+    {% if change.new %}<a href="{% url 'hg-repo-action-rev-path' name=repository.name action='browse' rev=rev path=change.path %}">View file</a>{% endif %}</p>
+    {% if change.notice %}<p>{{ change.notice }}</p>{% elif change.diff %}<pre>{{ change.diff }}</pre>{% endif %}
+    {% endfor %}
+</section>
+{% endif %}
+{% endif %}
+{% endblock %}

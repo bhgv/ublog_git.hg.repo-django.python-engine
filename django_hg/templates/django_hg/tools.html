@@ -1,0 +1,30 @@
+{% extends 'klaus/skeleton.html' %}
+{% load url from future %}
+{% block title %}Hg Tools{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/css/klaus/klaus.css">
+<a href="{% url 'hg-list' %}">Hg Repos</a> »
+<h2>Hg Tools</h2>
+<form method="get"><button type="submit">Check all repositories</button></form>
+<ul>{% for name, result in checks %}<li><strong>{{ name }}</strong> · {{ result }}</li>{% empty %}<li>No Mercurial repositories found.</li>{% endfor %}</ul>
+{% if problems %}
+<h3>Registry and storage</h3>
+<ul>{% for name, result in problems %}<li><strong>{{ name }}</strong> · {{ result }}</li>{% endfor %}</ul>
+{% endif %}
+<h3 id="deleted-repository-files">Deleted repository files</h3>
+{% if cleanup_message %}<p role="status">{{ cleanup_message }}</p>{% endif %}
+{% for deletion in deletions %}
+    <p>{{ deletion.name|default:'Unknown' }} · <code>{{ deletion.storage }}/{{ deletion.directory }}</code> ·
+       {% if deletion.bytes %}{{ deletion.bytes|filesizeformat }}{% else %}Size unavailable{% endif %}</p>
+    {% if deletion.name %}
+    <form method="post" action="{% url 'hg-tools' %}#deleted-repository-files" data-repo="{{ deletion.name }}"
+          onsubmit="return window.confirm('Permanently remove remaining files of ' + this.dataset.repo + '?');">
+        {% csrf_token %}
+        <input type="hidden" name="action" value="finish_deletion">
+        <input type="hidden" name="name" value="{{ deletion.directory }}">
+        <input type="hidden" name="storage" value="{{ deletion.storage }}">
+        <button type="submit">Retry cleanup</button>
+    </form>
+    {% else %}<p>Manual review required.</p>{% endif %}
+{% empty %}<p>No files remain from deleted repositories.</p>{% endfor %}
+{% endblock %}

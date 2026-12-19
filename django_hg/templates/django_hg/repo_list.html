@@ -1,0 +1,35 @@
+{% extends 'klaus/skeleton.html' %}
+{% load url from future %}
+{% block title %}Mercurial repositories{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/css/klaus/klaus.css">
+<a href="{% url 'hg-list' %}">Hg Repos</a> »
+{% if can_add %}
+<form action="{% url 'hg-add' %}" method="post" style="float: right;">
+    {% csrf_token %}
+    <input name="name" aria-label="Repository name" required>
+    <button type="submit">Add a Repo</button>
+</form>
+{% endif %}
+{% if can_use_tools %}
+<nav style="clear: both; text-align: center; margin: 2em 0 0; padding: 0.5ex 0; font-size: 115.5%;">
+    [ <a href="{% url 'hg-tools' %}">Tools</a> ]
+</nav>
+{% endif %}
+<h2{% if can_use_tools %} style="margin-top: 0.75em;"{% endif %}>
+    Repositories <span>(<a href="?by-last-update=yep">order by last update</a>)</span>
+</h2>
+<ol class="repolist">
+    {% for repository in repositories %}
+    <li class="topics">
+        <a href="{{ repository.get_absolute_url }}">
+            <div class="name">{{ repository.name }}</div>
+            {% if repository.summary %}<div class="description">{{ repository.summary }}</div>{% endif %}
+            <div class="last-updated">
+                {% if repository.unavailable %}unavailable{% elif repository.last_commit %}last updated {{ repository.last_commit.date|timesince }}{% else %}no commits yet{% endif %}
+            </div>
+        </a>
+    </li>
+    {% empty %}<li>No Mercurial repositories.</li>{% endfor %}
+</ol>
+{% endblock %}

@@ -1,537 +1,285 @@
-# coding=utf-8
-import os.path, mimetypes, codecs, difflib
-from datetime import datetime, date
-from math import ceil
+# -*- coding: utf-8 -*-
+import difflib
+import logging
+import os
+from datetime import datetime
 
-from my_django.http import HttpResponse, HttpResponseRedirect, Http404
-from my_django.shortcuts import render_to_response, get_object_or_404
-from my_django.contrib.auth import authenticate, login
 from my_django.core.urlresolvers import reverse
-from my_django.conf import settings as global_settings
-from my_django.template import RequestContext
-from django_hg.models import HgContext, HgRepository
-from django_hg.decorators import logged_in_or_basicauth
-from django_hg.forms import HgDiffForm, HgRepositoryForm
+from my_django.http import (Http404, HttpResponse, HttpResponseBadRequest,
+                            HttpResponseForbidden, HttpResponseNotAllowed, HttpResponseRedirect)
+from my_django.shortcuts import render
+from my_django.views.decorators.csrf import csrf_protect
+from my_django.views.decorators.http import require_POST
+from my_mercurial import error, util
 
 from cicero.views import _get_left_side_cont
+from django_hg.repositories import (active_user, allowed, create_repository, directory_version,
+                                    discover, get_repository, open_repository, remove_repository,
+                                    roots, save_settings)
+from django_hg.wire import wire_response
+from my_klaus.repo import repo_lock
+from my_klaus.staged_deletions import finish_staged_deletion, staged_deletions
 
-from my_mercurial.error import RepoError
-
-BINARY_MIMETYPES = ['image/png', 'image/jpeg', 'image/gif', 'application/pdf']
-
-def __binary(request, repo, rev, path):
-    """
-    display the file itself at the given rev
-    ``repo``
-        the repository
-    ``rev``
-        the revision in the changesets history
-    ``path``
-        the file we want to display
-    """
-    ctx = repo.get_context().repository[rev]
-    fctx = ctx.filectx(path)
-    mimetype = mimetypes.guess_type(path)
-
-    if mimetype[0] is None:
-        mimetype = 'application/octet-stream'
-    else:
-        mimetype = mimetype[0]
-
-    return HttpResponse(fctx.data(), mimetype)
-
-def __browse(request, repo, rev, path):
-    if rev == 'tip':
-        rev = repo.get_context().rev
-    files = repo.get_context().get_directory(path)
-    if files == False:
-        raise Http404
-
-    return render_to_response('django_hg/browse.html', {
-        'files': files,
-        'hash': repo.get_context().repository[rev],
-        'path': path,
-        'repo': repo,
-        'rev': rev,
-            'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
-
-def __changeset(request, repo, rev):
-    """
-    display the file history
-    ``name``
-        the name of the repository
-    ``rev``
-        the revision in the changesets history
-    """
-    ctx = repo.get_context().repository[rev]
-    to_rev = rev 
-    files = []
-    for f in ctx.files():
-        mimetype = mimetypes.guess_type(f)
-        try:
-            fc = ctx[f]
-            if mimetype[0] is not None:
-                if mimetype[0] not in BINARY_MIMETYPES:
-                    data1 = fc.data().split('\n')
-                    
-                    from_rev = int(rev)-int(fc.filerev())
-                    ctx2 = repo.get_context().repository[from_rev]
-                    data2 = ctx2.filectx(f).data().split('\n')
-    
-                    diff = difflib.unified_diff(data1, data2, fromfile=f+'@'+ str(from_rev),
-                                                tofile=f+'@'+str(to_rev))
-                else:
-                    diff = None
-            else:
-                diff = None
-            
-            files.append({'name': f,
-                          'size': len(fc.data()),
-                          'mimetype': mimetype[0],
-                          'diff': diff
-                         })
-        except:
-            files.append({'name': f, 'size': -1 })
-    
-    if 'HTTP_REFERER' in request.META:
-        referer = request.META['HTTP_REFERER']
-    else:
-        referer = reverse('hg-repo-action', kwargs={'name': repo.name,
-                                                    'action': 'changesets'})
-
-    return render_to_response('django_hg/changeset.html', {
-        'ctx' : {"user": ctx.user(),
-                "description": ctx.description(),
-                "time": datetime.fromtimestamp(ctx.date()[0]).time(),
-                "date": date.fromtimestamp(ctx.date()[0]),
-                "hash": ctx,
-                "rev": rev,
-                "files_count": len(ctx.files())
-               },
-        'files': files,
-        'repo' : repo,
-        'referer': referer,
-        'rev' : rev,
-            'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
-
-def __changesets(request, repo):
-    """
-    display the changesets history of a repository
-    """
-    max = repo.get_context().rev
-    page = int(request.GET.get('page', 1))
-    # forbid a page to be greater than the max or to be lower than one
-    if page > max/global_settings.DJANGO_HG_PAGER_ITEMS:
-        page = max/global_settings.DJANGO_HG_PAGER_ITEMS+1
-    elif page < 1:
-        page = 1
-
-    start = max-(page-1)*global_settings.DJANGO_HG_PAGER_ITEMS
-    end = max-(page)*global_settings.DJANGO_HG_PAGER_ITEMS
-
-    changelog = []
-    c = start
-    while c > end :
-        try:
-            ctx = repo.get_context().repository[c]
-            # we pass a dict instead of the object because it's really, really
-            # faster (from 12500 to 48 ms with the django repository ! )
-            changelog.append({"user": ctx.user(),
-                        "description": ctx.description(),
-                        "time": datetime.fromtimestamp(ctx.date()[0]).time(),
-                        "date": date.fromtimestamp(ctx.date()[0]),
-                        "files_count": len(ctx.files()),
-                        "hash": ctx,
-                        "rev": c,
-                        })
-        except:
-            pass
-        c = c-1
-        if c < 0:
-            break
-
-    return render_to_response('django_hg/changesets.html', {
-        'changelog': changelog,
-        'end': end > 0 and end+1 or 1,
-        'items_per_page': global_settings.DJANGO_HG_PAGER_ITEMS,
-        'max': max,
-        'page': page,
-        'repo': repo,
-        'start': start,
-            'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
-
-def __diff(request, repo, rev, path):
-    """
-    display a diff of a file
-    ``repo``
-        the repository
-    ``rev``
-        the revision in the changesets history
-    ``path``
-        the file for which we want the log
-    """
-    ctx = repo.get_context().repository[rev]
-
-    if request.GET.get('from_rev') and request.GET.get('to_rev') :
-        # compare two given revs
-        from_rev = request.GET.get('from_rev')
-        to_rev = request.GET.get('to_rev')
-    else:
-        # Compare the rev given as parameter with the previous one the file has
-        # been changed
-        to_rev = rev 
-        from_rev = rev
-        ctx = repo.get_context().repository[rev]
-        fctx = ctx.filectx(path)
-        for fl in fctx.filelog():
-            l = fctx.filectx(fl)
-            if fl ==  fctx.filerev()-1:
-                from_rev = l.rev()
-                break
-    
-    ctx = repo.get_context().repository[from_rev]
-    fctx = ctx.filectx(path)
-    data1 = fctx.data().split('\n')
-    
-    ctx2 = repo.get_context().repository[to_rev]
-    data2 = ctx2.filectx(path).data().split('\n')
-    
-    diff = difflib.unified_diff(data1, data2, fromfile=path+'@'+ str(from_rev),
-                                tofile=path+'@'+str(to_rev))
-    
-    return render_to_response('django_hg/diff.html', {
-        'diff': diff,
-        'file': path,
-        'from_rev': from_rev,
-        'path': path,
-        'repo': repo,
-        'rev': rev,
-        'to_rev': to_rev,
-            'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
-
-def __get_repo(request, name, rev):
-    """
-    this private function gets the repository object from the database and
-    returns the context view of the repository
-    """
-    repo = get_object_or_404(HgRepository, name=name)
-    try:
-        repo.set_context(HgContext(repo, rev))
-        repo.absolute_url = ''.join(['http',
-                                    ('', 's')[request.is_secure()], '://',
-                                    request.META['HTTP_HOST'],
-                                    repo.get_absolute_url()])
-    except RepoError  :
-        raise Http404
-
-    return repo
-
-def __log(request, repo, rev, path):
-    """
-    display the file log
-    ``repo``
-        the repository
-    ``rev``
-        the revision in the changesets history
-    ``path``
-        the file for which we want the log
-    """
-    ctx = repo.get_context().repository[rev]
-    fctx = ctx.filectx(path)
-    filelog = []
-
-    for fl in fctx.filelog():
-        l = fctx.filectx(fl)
-        filelog.append({
-            'user': l.user(),
-            "time": datetime.fromtimestamp(l.date()[0]).time(),
-            "date": date.fromtimestamp(l.date()[0]),
-            'description': l.description(),
-            'branch': l.branch(),
-            'hash': str(l)[str(l).rfind('@')+1:],
-            'filesize': l.size(),
-            'rev': l.rev(),
-            'files_count': len(ctx.files())
-        })
-    filelog.reverse()
-    
-    from_rev = request.GET.get('from_rev', '')
-    to_rev = request.GET.get('to_rev', '')
-    form = HgDiffForm(filelog, {'from_rev': from_rev,
-                                 'to_rev': to_rev})
-    if '' != from_rev and '' != to_rev and form.is_valid():
-        return HttpResponseRedirect(reverse('hg-repo-action-rev-path',
-                                            kwargs={'name': repo.name,
-                                                    'action': 'changesets',
-                                                    'rev': from_rev,
-                                                    'path': path})+'?from_rev=' + str(from_rev) + '&to_rev=' + str(to_rev))
-    
-    return render_to_response('django_hg/log.html', {
-        'file': path,
-        'filelog': filelog,
-        'form': form,
-        'from_rev': from_rev,
-        'path': path,
-        'repo': repo,
-        'rev': rev,
-        'to_rev': to_rev,
-            'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
-
-def __overview(request, repo, rev):
-    ctx = repo.get_context().repository[rev]
-    
-    return render_to_response('django_hg/overview.html', {
-            'ctx': {
-                "user": ctx.user(),
-                "description": ctx.description(),
-                "time": datetime.fromtimestamp(ctx.date()[0]).time(),
-                "date": date.fromtimestamp(ctx.date()[0]),
-                "hash": ctx,
-                "rev": repo.get_context().rev,
-                "files_count": len(ctx.files())
-            },
-            'repo': repo,
-            'rev': 'tip',
-            'groups': _get_left_side_cont(),
-        }, context_instance=RequestContext(request))
-
-def __search(request, repo):
-    """
-    search in a repository 
-    ``repo``
-        the repository
-    """
-    if 'q' in request.GET:
-        q = request.GET.get('q')
-    else:
-        q = None
-    results = []
-    if q is not None:
-        import re
-        
-        max = repo.get_context().rev
-        end = max-global_settings.DJANGO_HG_MAX_SEARCH_RESULTS
-        c = max
-        while c > end :
-            ctx = repo.get_context().repository[c]
-            files = []
-            for f in ctx.files():
-                if re.search(q, f):
-                #if f.lower().find(q.lower()) > -1 :
-                    files.append(f)
-            if (re.search(q, ctx.description() )  #codecs.decode(ctx.description(), 'utf8'))
-            #if (codecs.decode(ctx.description(), 'utf8').lower().find(q.lower()) > -1
-                or re.search(q, codecs.decode(ctx.user(), 'utf8'))
-            #    or (codecs.decode(ctx.user(), 'utf8').lower().find(q.lower()) > -1)
-                or re.search(q, str(ctx))
-            #    or (str(ctx).find(q) > -1)
-                or (len(files) > 0)):
-                results.append({"user": ctx.user(),
-                                "description": ctx.description(),
-                                "time": datetime.fromtimestamp(ctx.date()[0]).time(),
-                                "date": date.fromtimestamp(ctx.date()[0]),
-                                "files_count": len(ctx.files()),
-                                "files": files,
-                                "hash": str(ctx),
-                                "rev": c,
-                               })
-            c = c-1
-            if c < 0:
-                break
-    
-    return render_to_response('django_hg/search.html', {
-        'max': global_settings.DJANGO_HG_MAX_SEARCH_RESULTS,
-        'q': q,
-        'repo': repo,
-        'results': results,
-        'rev': 'tip',
-            'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
-
-def __show(request, repo, rev, path):
-    """
-    display the file informations at the given rev
-    ``repo``
-        the repository
-    ``rev``
-        the revision in the changesets history
-    ``file``
-        the file for which we want the history
-    """
-    ctx = repo.get_context().repository[rev]
-    fctx = ctx.filectx(path)
-    if 'raw' in request.GET:
-        mimetype = ('text/plain', None)
-    else:
-        mimetype = mimetypes.guess_type(path)
-
-    if 'download' in request.GET:
-        response = HttpResponse(fctx.data(), mimetype[0])
-        response['Content-Disposition'] = 'attachment; filename=' + path[path.rfind('/')+1:]
-        return response
-    else:
-        return render_to_response('django_hg/show.html', {
-            'DJANGO_HG_PYGMENT_STYLE': global_settings.DJANGO_HG_PYGMENT_STYLE,
-            'fctx': fctx,
-            'file': path,
-            'host': request.META['HTTP_HOST'],
-            'mimetype': mimetype,
-            'path': path,
-            'repo': repo,
-            'rev': rev,
-            'size': fctx.size(),
-            'groups': _get_left_side_cont(),
-        }, context_instance=RequestContext(request))
+logger = logging.getLogger(__name__)
+PAGE_SIZE = 30
+MAX_PREVIEW = 128 * 1024
 
 
-def list(request, tab):
-    """
-    display a paginated list of repositories. If the user is authenticated, the
-    contains both public and private repositories. If not, the list contains
-    only public repositories
+def display(request, template, **context):
+    context['groups'] = _get_left_side_cont()
+    return render(request, 'django_hg/' + template + '.html', context)
 
-    """
-    if not request.user.is_authenticated():
-        tab = 'all'
-    if tab == 'all':
-        form = HgRepositoryForm(request.user,
-                                {'search': request.GET.get('search'),
-                                 'display': 'all',
-                                },
-                                label_suffix='')
-    else:
-        form = HgRepositoryForm(request.user,
-                                {'search': request.GET.get('search'),
-                                 'display': request.GET.get('display'),
-                                },
-                                label_suffix='')
-    if form.is_valid():
-        search = form.data['search']
-        display = form.data['display']
-        if search != '' and search is not None:
-            terms = search.split(' ')
-        else:
-            terms = None
-    else:
-        search = None
-        display= 'all'
-        terms = None
 
-    page = int(request.GET.get('page', 1))
-    if page <= 0 :
-        page = 1
-    max = HgRepository.objects.count_for_user(request.user, 1, search=search, display=display)
-    if ceil(float(max)/float(global_settings.DJANGO_HG_PAGER_ITEMS))<page:
-        page = int(ceil(float(max)/float(global_settings.DJANGO_HG_PAGER_ITEMS)))
-    start = (page-1)*global_settings.DJANGO_HG_PAGER_ITEMS
-    end = page*global_settings.DJANGO_HG_PAGER_ITEMS
-    if end > max:
-        end = max
+def can_use_tools(user):
+    return user.is_superuser and active_user(user)
 
+
+def text(value):
+    return value.decode('utf-8', 'replace') if isinstance(value, str) else value
+
+
+def commit_info(context):
+    return dict(rev=context.rev(), node=context.hex(), author=text(context.user()),
+                message=text(context.description()), date=datetime.fromtimestamp(context.date()[0]))
+
+
+@csrf_protect
+def repo_list(request):
+    entries, _ = discover()
     repositories = []
-    if (max > 0):
-        q = HgRepository.objects.get_for_user(request.user, 1, search=search, display=display)[start:end]
-        for repo in q:
+    for record in entries:
+        if not allowed(record, request.user, 1):
+            continue
+        try:
+            repository = open_repository(record)
+            if len(repository):
+                record.last_commit = commit_info(repository['tip'])
+        except (Http404, error.LookupError, error.RevlogError):
+            record.unavailable = True
+        repositories.append(record)
+    if 'by-last-update' in request.GET:
+        repositories.sort(key=lambda r: r.last_commit['date'] if hasattr(r, 'last_commit') else datetime.min,
+                          reverse=True)
+    return display(request, 'repo_list', repositories=repositories,
+                   can_add=active_user(request.user), can_use_tools=can_use_tools(request.user))
+
+
+@require_POST
+@csrf_protect
+def add_repository(request):
+    if not active_user(request.user):
+        return HttpResponseForbidden('Sign in to add a Mercurial repository.')
+    try:
+        record = create_repository(request.POST.get('name', '').strip(), request.user)
+    except (ValueError, OSError, IOError, error.RepoError, util.Abort) as exception:
+        logger.info('Hg repository creation failed: %s', exception)
+        return HttpResponseBadRequest(str(exception) if isinstance(exception, ValueError)
+                                      else 'Could not create the Mercurial repository.')
+    return HttpResponseRedirect(record.get_absolute_url())
+
+
+@csrf_protect
+def repository_settings(request, name):
+    if request.method not in ('GET', 'HEAD', 'POST'):
+        return HttpResponseNotAllowed(['GET', 'HEAD', 'POST'])
+    with repo_lock('hg'):
+        record = get_repository(name)
+        if not allowed(record, request.user, 7):
+            return HttpResponseForbidden('Only owners and administrators can manage this repository.')
+        version = directory_version(record)
+        if request.method == 'POST':
+            if request.POST.get('version') != version:
+                return HttpResponseBadRequest('The repository has changed. Open Settings again.')
+            if request.POST.get('action') == 'delete':
+                try:
+                    complete = remove_repository(record)
+                except (IOError, OSError, ValueError):
+                    logger.exception('Could not complete Hg deletion for %r', name)
+                    return HttpResponse('The deletion could not finish. Check Hg Tools or the server log.', status=500)
+                if not complete:
+                    return HttpResponse('The repository was unlisted. Retry cleanup in Hg Tools.', status=202)
+                return HttpResponseRedirect(reverse('hg-list'))
+            if request.POST.get('action') != 'update':
+                return HttpResponseBadRequest('Unknown settings action.')
             try:
-                repo.set_context(HgContext(repo, 'tip'))
-                repo.absolute_url = ''.join(['http',
-                                            ('', 's')[request.is_secure()], '://',
-                                            request.META['HTTP_HOST'],
-                                            repo.get_absolute_url()])
-                repositories.append(repo)
-            except:
-                pass
+                save_settings(record, request.POST)
+            except ValueError as exception:
+                return HttpResponseBadRequest(str(exception))
+            return HttpResponseRedirect(reverse('hg-settings', kwargs={'name': name}))
+        members = {1: [], 3: [], 7: []}
+        if record.pk is not None:
+            for member in record.repositoryuser_set.select_related('user').order_by('user__username'):
+                members[member.permission].append(member.user.username)
+        else:
+            members[7].append(request.user.username)
+    return display(request, 'settings', repository=record, version=version,
+                   readers='\n'.join(members[1]), writers='\n'.join(members[3]), owners='\n'.join(members[7]))
 
-    return render_to_response('django_hg/list.html', {
-        'end': end,
-        'host': request.META['HTTP_HOST'],
-        'items_per_page': global_settings.DJANGO_HG_PAGER_ITEMS,
-        'repositories': repositories,
-        'page': page,
-        'form': form.as_a(),
-        'start': start+1,
-        'terms': terms,
-        'max': int(max),
-        'groups': _get_left_side_cont(),
-    }, context_instance=RequestContext(request))
 
-@logged_in_or_basicauth('Authentication django-hg')
-def repo(request, name, action, rev, path='', display = None):
-    """
-    display a repository or handles the commands sended by an hg client
-    (clone, pull, push) if a 'cmd' argument is given
-    ``name``
-        the name of the repository
-    ``action``
-        the action to display
-    ``rev``
-        the revision of the repository. By default, it's equal to ``tip``
-    ``path``
-        optional. A valid path within the repository. If not given, the root of
-        the repository is returned
-    """
-    from my_mercurial.hgweb import protocol
-    if request.GET.get('cmd') and protocol.iscmd( request.GET.get('cmd') ):   # in HgRepository.cmds:
-        # A clone/pull/push command from Mercurial
-        from my_mercurial import hg, ui
-        from my_mercurial.hgweb.request import wsgirequest
+def file_context(context, path):
+    if not path or path not in context:
+        raise Http404
+    return context.filectx(path)
 
-        repo = __get_repo(request, name, 'tip')
-        req = wsgirequest(request.META, None)
-        r = hg.repository(ui.ui(), repo.repo_path)
 
-        try :
-            import os
-            #os.umask(0)
-            #resp = protocol.__getattribute__(request.GET.get('cmd'))(r, req)
-            resp = protocol.call( r, req, request.GET.get('cmd') )  #(r, req)
-            #update the repository size only after a push
-            #if (request.GET.get('cmd') == 'unbundle'):
-            #    print repo.get_size()
-        except:
-            from my_mercurial.hgweb.common import ErrorResponse, HTTP_OK
-            resp = ErrorResponse(HTTP_OK, 'command unrecognized')
+def tree_entries(context, path):
+    result = {}
+    for name in context.manifest():
+        if not name.startswith(path):
+            continue
+        child, separator, _ = name[len(path):].partition('/')
+        result[child] = (path + child + separator, bool(separator))
+    return [dict(name=text(child), path=text(result[child][0]), directory=result[child][1])
+            for child in sorted(result, key=lambda child: (not result[child][1], child.lower()))]
 
-        return HttpResponse(resp, protocol.HGTYPE)
+
+def history_page(request, repository, context, path, repository_wide=False):
+    try:
+        page = max(1, int(request.GET.get('page', 1)))
+    except (ValueError, OverflowError):
+        page = 1
+    query = request.GET.get('q', '').strip()[:200]
+    commits = []
+    start = len(repository) - 1 if repository_wide else context.rev()
+    if start < 0:
+        positions = ()
+    elif repository_wide:
+        positions = xrange(start, -1, -1)
     else:
-        # Display a view of a repository
-        repo = __get_repo(request, name, rev)
-        
-        if not repo.user_can_read(request.user.username):
-            return HttpResponseRedirect(global_settings.LOGIN_URL)
-        
-        # dispatcher
-        if action == 'binary':
-            return __binary(request, repo, rev, path)
-        elif action == 'browse':
-            if path.rfind('/') == len(path)-1:
-                # browse the repo tree
-                return __browse(request, repo, rev, path)
+        positions = [start] + sorted(repository.changelog.ancestors(start), reverse=True)
+    count = 0
+    for rev in positions:
+        current = repository[rev]
+        if path and path not in current.files():
+            continue
+        if query and query.lower() not in text(current.description() + '\n' + current.user()).lower():
+            continue
+        count += 1
+        if count <= (page - 1) * PAGE_SIZE:
+            continue
+        commits.append(commit_info(current))
+        if len(commits) > PAGE_SIZE:
+            break
+    return dict(commits=commits[:PAGE_SIZE], previous=page - 1 if page > 1 else None,
+                next_page=page + 1 if len(commits) > PAGE_SIZE else None, query=query)
+
+
+def changeset(context, file_path=None):
+    parent = context.p1()
+    files = [file_path] if file_path else context.files()
+    budget = 1024 * 1024
+    changes = []
+    for index, name in enumerate(files):
+        old = parent.filectx(name) if name in parent else None
+        new = context.filectx(name) if name in context else None
+        change = dict(path=text(name), old=old is not None, new=new is not None)
+        changes.append(change)
+        total = sum(file.size() for file in (old, new) if file is not None)
+        if index >= 100 or total > MAX_PREVIEW or total > budget:
+            change['notice'] = 'Diff exceeds the preview limit.'
+            continue
+        budget -= total
+        before, after = [file.data() if file is not None else '' for file in (old, new)]
+        if '\x00' in before or '\x00' in after:
+            change['notice'] = 'Binary file.'
+            continue
+        old_lines, new_lines = before.splitlines(), after.splitlines()
+        if len(old_lines) + len(new_lines) > 2000 or len(old_lines) * len(new_lines) > 250000:
+            change['notice'] = 'Diff exceeds the preview limit.'
+            continue
+        change['diff'] = '\n'.join(difflib.unified_diff(text(before).splitlines(), text(after).splitlines(),
+                                                      fromfile=text(name), tofile=text(name), lineterm=''))
+    return dict(commit=commit_info(context), changes=changes, parent=parent.hex())
+
+
+def repo(request, name, action='overview', rev='tip', path=''):
+    record = get_repository(name)
+    if 'cmd' in request.GET:
+        if action != 'overview' or path:
+            raise Http404
+        return wire_response(request, record, request.GET['cmd'])
+    if not allowed(record, request.user, 1):
+        return HttpResponseForbidden('You do not have read access to this Mercurial repository.')
+    repository = open_repository(record)
+    context = dict(repository=record, can_manage=allowed(record, request.user, 7),
+                   clone_url=request.build_absolute_uri(record.get_absolute_url()),
+                   empty=not len(repository), action=action, path=path)
+    if not len(repository):
+        if action not in ('overview', 'browse', 'changesets', 'history') or rev != 'tip' or path:
+            raise Http404
+        return display(request, 'repository', **context)
+    try:
+        revision = repository[rev.encode('utf-8')]
+        requested_path = path.encode('utf-8')
+        context.update(rev=revision.hex(), branch=text(revision.branch()),
+                       branches=[(text(branch), repository[nodes[-1]].hex())
+                                 for branch, nodes in sorted(repository.branchmap().items()) if nodes])
+        if action in ('raw', 'binary') or (action in ('browse', 'show') and
+                                            ('download' in request.GET or 'raw' in request.GET)):
+            data = file_context(revision, requested_path).data()
+            response = HttpResponse(data, content_type='application/octet-stream')
+            response['Content-Disposition'] = 'attachment'
+            response['X-Content-Type-Options'] = 'nosniff'
+            return response
+        if action in ('overview', 'browse', 'tree', 'show'):
+            if requested_path and requested_path in revision:
+                file = file_context(revision, requested_path)
+                context.update(file=True, size=file.size())
+                if file.size() <= MAX_PREVIEW:
+                    value = file.data()
+                    if '\x00' not in value:
+                        context.update(preview=text(value), preview_available=True)
             else:
-                # show a file
-                return __show(request, repo, rev, path)
-        elif action == 'changesets':
-            if path == '' :
-                if "q" in request.GET :
-                    #perform a search
-                    return __search(request, repo)
-                # display changesets
-                elif (rev=='tip'):
-                    # pager of changesets
-                    return __changesets(request, repo)
-                else:
-                    # show a changeset
-                    return __changeset(request, repo, rev)
-            else:
-                if rev == 'tip':
-                    # log of a file 
-                    return __log(request, repo, rev, path)
-                else:
-                    return __diff(request, repo, rev, path)
-        elif action == 'overview':
-            return __overview(request, repo, rev)
+                prefix = requested_path.rstrip('/') + '/' if requested_path else ''
+                entries = tree_entries(revision, prefix)
+                if not entries and requested_path:
+                    raise Http404
+                context.update(entries=entries, directory=True,
+                               parent_dir=text(prefix.rstrip('/').rpartition('/')[0]))
+                if action == 'overview':
+                    context.update(history_page(request, repository, revision, '', repository_wide=rev == 'tip'))
+        elif action == 'history' or (action == 'changesets' and rev == 'tip') or action == 'log':
+            context.update(history_page(request, repository, revision, requested_path, repository_wide=rev == 'tip'))
+        elif action in ('commit', 'changesets', 'diff'):
+            context.update(changeset(revision, requested_path or None))
+        else:
+            raise Http404
+    except (error.LookupError, error.RepoError, error.RevlogError, KeyError, ValueError):
+        raise Http404('Mercurial revision or file not found.')
+    return display(request, 'repository', **context)
+
+
+@csrf_protect
+def tools(request):
+    if not can_use_tools(request.user):
+        return HttpResponseForbidden('Mercurial Tools requires an administrator.')
+    cleanup_message = None
+    if request.method == 'POST':
+        root = roots().get(request.POST.get('storage'))
+        if request.POST.get('action') != 'finish_deletion' or not root:
+            return HttpResponseBadRequest('Unknown Mercurial maintenance action.')
+        try:
+            complete = finish_staged_deletion(request.POST.get('name'), root)
+            cleanup_message = 'Remaining files removed.' if complete else 'Some files are still held open.'
+        except (IOError, OSError, ValueError):
+            cleanup_message = 'Cleanup could not finish. Only verified deletions can be retried.'
+    elif request.method not in ('GET', 'HEAD'):
+        return HttpResponseNotAllowed(['GET', 'HEAD', 'POST'])
+    records, problems = discover()
+    checks = []
+    for record in records:
+        try:
+            repository = open_repository(record)
+            count = len(repository)
+            if count:
+                repository['tip'].manifest()
+            checks.append((record.name, '%d changesets. Repository opens.' % count))
+        except (Http404, error.RevlogError, error.LookupError, OSError, IOError):
+            checks.append((record.name, 'Repository could not be opened or read.'))
+    deletions = []
+    for storage, root in roots().items():
+        for entry in staged_deletions(root):
+            entry['storage'] = storage
+            deletions.append(entry)
+    return display(request, 'tools', checks=checks, problems=problems,
+                   deletions=deletions, cleanup_message=cleanup_message)
