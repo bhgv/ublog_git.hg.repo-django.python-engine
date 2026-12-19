@@ -8,6 +8,12 @@ class Repo(models.Model):
     users_read = models.CharField(max_length=700)
     users_write = models.CharField(max_length=700)
 
+    def __unicode__(self):
+        name = self.name if self.name and self.name.strip() else u'Unnamed repository'
+        if self.pk is None:
+            return name
+        return u'%s (#%s)' % (name, self.pk)
+
     def can_manage(self, user, allow_moderator=False):
         if not user.is_authenticated() or not user.is_active:
             return False
