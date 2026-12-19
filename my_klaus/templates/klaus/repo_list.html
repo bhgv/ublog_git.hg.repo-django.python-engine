@@ -10,12 +10,6 @@
 
 <link rel="stylesheet" href="/css/klaus/klaus.css" type="text/css" charset="utf-8">
 
-{% if can_use_git_tools %}
-<div style="text-align: center; margin: 0.75em 0;">
-    [ <a href="{% url 'klaus:git-tools' %}">Tools</a> ]
-</div>
-{% endif %}
-
 <a href="{% url 'klaus:git-list' %}">
     {{ KLAUS_SITE_NAME }}
 </a>
@@ -28,7 +22,13 @@
     </form>
 </span>
 
-<h2>
+{% if can_use_git_tools %}
+<nav style="clear: both; text-align: center; margin: 2em 0 0; padding: 0.5ex 0; font-size: 115.5%;">
+    [ <a href="{% url 'klaus:git-tools' %}">Tools</a> ]
+</nav>
+{% endif %}
+
+<h2{% if can_use_git_tools %} style="margin-top: 0.75em;"{% endif %}>
     Repositories
     <span>
     (<a href="?by-last-update=yep">order by last update</a>)
