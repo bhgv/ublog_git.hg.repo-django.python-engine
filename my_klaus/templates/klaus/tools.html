@@ -13,6 +13,7 @@
     <button type="button" value="registry" data-confirm="Repair Git registrations and remove verified orphaned records, their comments, and empty failed repository directories?">Repair Git registry</button>
 </form>
 <p>Damaged repositories and untracked files are reported for manual review.</p>
+<p><a href="#deleted-repository-files">Deleted repository files</a></p>
 <p id="git-tools-progress" role="status"></p>
 <ul id="git-tools-results">
     {% for target in targets %}
@@ -21,6 +22,38 @@
         <li>No Git directories or database entries found.</li>
     {% endfor %}
 </ul>
+<h3 id="deleted-repository-files">Deleted repository files</h3>
+{% if cleanup_message %}<p role="status">{{ cleanup_message }}</p>{% endif %}
+{% if staged_deletions %}
+    <table>
+        <thead><tr><th>Repository</th><th>Directory in repo/git</th><th>Size</th><th>Action</th></tr></thead>
+        <tbody>
+        {% for deletion in staged_deletions %}
+            <tr>
+                <td>{{ deletion.name|default:'Unknown' }}</td>
+                <td><code>{{ deletion.directory }}</code></td>
+                <td>{% if deletion.bytes %}{{ deletion.bytes|filesizeformat }}{% else %}Unavailable{% endif %}</td>
+                <td>
+                    {% if deletion.name %}
+                    <form method="post" action="{% url 'klaus:git-tools' %}#deleted-repository-files"
+                          data-repo="{{ deletion.name }}"
+                          onsubmit="return window.confirm('Permanently remove remaining files of ' + this.dataset.repo + '?');">
+                        {% csrf_token %}
+                        <input type="hidden" name="action" value="finish_deletion">
+                        <input type="hidden" name="name" value="{{ deletion.directory }}">
+                        <button type="submit">Retry cleanup</button>
+                    </form>
+                    {% else %}
+                    Manual review required
+                    {% endif %}
+                </td>
+            </tr>
+        {% endfor %}
+        </tbody>
+    </table>
+{% else %}
+    <p>No files remain from deleted repositories.</p>
+{% endif %}
 <script>
     (function () {
         var form = document.getElementById('git-tools');

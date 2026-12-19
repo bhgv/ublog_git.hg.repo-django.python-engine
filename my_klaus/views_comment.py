@@ -1,5 +1,4 @@
 import os
-import shutil
 import tempfile
 from logging import getLogger
 
@@ -19,6 +18,8 @@ from my_klaus.models import Repo, Comment
 from my_django.conf import settings
 from my_klaus import self_repo_name
 from my_klaus.repo import RepoManager, fresh_repo_list, repo_lock
+from my_klaus.staged_deletions import (PAYLOAD, STAGING_PREFIX, finish_staged_deletion,
+                                      record_staged_deletion)
 
 logger = getLogger(__name__)
 
@@ -135,8 +136,8 @@ def delete_repo(request, repo):
                     or request.POST.get('deletion_version') != version):
                 return HttpResponseBadRequest('The repository has changed. Open Settings again to confirm deletion.')
 
-            staging_dir = tempfile.mkdtemp(prefix='.delete-', dir=settings.REPO_HOME)
-            staged_repo = os.path.join(staging_dir, 'repository')
+            staging_dir = tempfile.mkdtemp(prefix=STAGING_PREFIX, dir=settings.REPO_HOME)
+            staged_repo = os.path.join(staging_dir, PAYLOAD)
             try:
                 os.rename(git_repo.path, staged_repo)
             except OSError:
@@ -150,10 +151,11 @@ def delete_repo(request, repo):
                 os.rmdir(staging_dir)
                 raise
 
-    # The registry no longer sees this directory, even if cleanup takes time.
     try:
-        shutil.rmtree(staging_dir)
-    except OSError:
-        logger.exception('Could not remove staged Git repository %s', staged_repo)
-        return HttpResponse('The repository was unlisted, but some files could not be deleted.', status=500)
-    return HttpResponseRedirect(reverse('klaus:git-list'))
+        record_staged_deletion(staging_dir, repo)
+        if finish_staged_deletion(os.path.basename(staging_dir)):
+            return HttpResponseRedirect(reverse('klaus:git-list'))
+        logger.warning('Files remain after removing Git repository %s in %s', repo, staging_dir)
+    except (IOError, OSError, ValueError):
+        logger.exception('Could not remove staged Git repository %s', staging_dir)
+    return HttpResponse('The repository was removed from the list. An administrator can review remaining files in Git Tools.', status=202)

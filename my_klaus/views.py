@@ -20,6 +20,7 @@ from my_klaus.highlighting import highlight_or_render
 
 from my_klaus.utils import parent_directory, subpaths, guess_is_binary, guess_is_image
 from my_klaus.repo import RepoManager, RepoException
+from my_klaus.staged_deletions import finish_staged_deletion, staged_deletions
 from my_klaus.models import Comment, Repo
 
 logger = logging.getLogger(__name__)
@@ -88,10 +89,24 @@ class ToolsView(KlausTemplateView):
     def get_context_data(self, **context):
         context = super(ToolsView, self).get_context_data(**context)
         context['targets'] = maintenance_targets()
+        context['staged_deletions'] = list(staged_deletions())
         return context
 
     def post(self, request, *args, **kwargs):
         action, name = request.POST.get('action'), request.POST.get('name')
+        if action == 'finish_deletion':
+            try:
+                complete = finish_staged_deletion(name)
+                message = ('Remaining files removed.' if complete else
+                           'Some files are still held open or could not be removed. You can retry cleanup.')
+            except ValueError:
+                message = 'Cleanup is only available for verified repository deletions.'
+            except (IOError, OSError):
+                logger.exception('Could not finish repository deletion %r', name)
+                message = 'Cleanup could not finish. Check the server log for details.'
+            context = self.get_context_data()
+            context['cleanup_message'] = message
+            return self.render_to_response(context)
         if action not in ('scan', 'cleanup', 'registry') or not name:
             return HttpResponse('Unknown maintenance action or repository.', status=400)
         try:
