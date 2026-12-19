@@ -1,0 +1,73 @@
+{% extends 'klaus/base.html' %}
+
+{% load url from future %}
+
+{% load klaus %}
+
+{% block title %} {{ path }} - {{ block.super }}
+
+{% endblock %}
+
+{% block content %}
+
+{% if is_may_read %}
+
+<script src="/css/klaus/line-highlighter.js"></script>
+
+{% include "klaus/includes/header.inc.html" %}
+
+<div class="modal" tabindex="-1" role="dialog" id="comment_dialog" style="width:100%;">
+    <form method="post" action="{% url 'klaus:update_settings' repo=repo.name %}">
+    {% csrf_token %}
+    <div class="modal-dialog" role="document">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h3 class="modal-title">Permissions:</h3>
+		(one user name per line)
+            </div>
+            <div class="modal-body">
+		<div class="form-group">
+		    <table style="width:100%;">
+			<tr><td style="width: 10%;">
+			    <h5>Owner:</h5>
+			</td><td>
+			    <textarea class="form-control" id="perm_owners" name="perm_owners" style="width:99%;">{{perm_owners}}</textarea>
+			</td></tr><tr><td style="width: 10%;">
+			    <h5>Readers:</h5>
+			</td><td>
+			    <textarea class="form-control" id="perm_readers" name="perm_readers" style="width:99%;">{{perm_readers}}</textarea>
+			</td></tr><tr><td style="width: 10%;">
+			    <h5>Writers:</h5>
+			</td><td>
+			    <textarea class="form-control" id="perm_writers" name="perm_writers" style="width:99%;">{{perm_writers}}</textarea>
+			</td></tr>
+		    </table>
+                </div>
+            </div>
+            <div class="modal-footer">
+                <br><button type="submit" id="submit-comment" class="btn btn-primary">Update Settings</button>
+            </div>
+        </div>
+    </div>
+    </form>
+{% if deletion_version %}
+    <div style="margin: 2em 0; text-align: center;">
+        <button type="button" class="btn btn-danger"
+                onclick="document.getElementById('delete-git-dialog').showModal()">Delete this Git</button>
+    </div>
+    <dialog id="delete-git-dialog" aria-labelledby="delete-git-title">
+        <h3 id="delete-git-title">Delete <strong>{{ repo.name }}</strong>?</h3>
+        <p>This permanently deletes the repository, its files and its saved settings.</p>
+        <form method="post" action="{% url 'klaus:delete_repo' repo=repo.name %}">
+            {% csrf_token %}
+            <input type="hidden" name="repo_id" value="{{ repo_obj.pk }}">
+            <input type="hidden" name="deletion_version" value="{{ deletion_version }}">
+            <button type="button" autofocus onclick="this.form.parentNode.close()">Cancel</button>
+            <button type="submit" class="btn btn-danger">Delete this Git</button>
+        </form>
+    </dialog>
+{% endif %}
+</div>
+
+{% endif %}
+{% endblock %}

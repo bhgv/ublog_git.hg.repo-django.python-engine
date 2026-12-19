@@ -197,17 +197,35 @@ class Protocol(object):
             self._readahead = None
 
         try:
-            sizestr = read(4)
+            def read_exact(length):
+                chunks = []
+                remaining = length
+                while remaining:
+                    chunk = read(remaining)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                return b''.join(chunks)
+
+            sizestr = read_exact(4)
             if not sizestr:
                 raise HangupException()
-            size = int(sizestr, 16)
+            if len(sizestr) != 4:
+                raise GitProtocolError('Truncated pkt-line length prefix')
+            try:
+                size = int(sizestr, 16)
+            except ValueError:
+                raise GitProtocolError('Invalid pkt-line length prefix')
+            if size != 0 and size < 4:
+                raise GitProtocolError('Invalid pkt-line length')
             if size == 0:
                 if self.report_activity:
                     self.report_activity(4, 'read')
                 return None
             if self.report_activity:
                 self.report_activity(size, 'read')
-            pkt_contents = read(size-4)
+            pkt_contents = read_exact(size-4)
         except socket.error as e:
             raise GitProtocolError(e)
         else:

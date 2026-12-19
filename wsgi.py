@@ -25,6 +25,8 @@ os.environ['PROJECT_ROOT'] = MY_PATH
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "settings")
 os.environ['DJANGO_SETTINGS_MODULE'] = 'settings'
 
+from initialize_starter_database import ensure_starter_database
+ensure_starter_database()
 
 from my_klaus.my_git_wsgi_wrapper import MyGitFileSystemBackend
 from my_klaus import httpauth

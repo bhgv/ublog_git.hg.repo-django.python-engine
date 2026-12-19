@@ -13,12 +13,12 @@ Features:
 
 Before the first use:
 ---------------------
-run from the root of the project
+The site creates `db/db.db` automatically when it starts if the file is absent. To create your local administrator, run:
 ```
-python manage.py syncdb
+python manage.py createsuperuser
 ```
 
-first start may take a longer time because it will create the git self-repo.
+`initialize_starter_database.py` creates the schema and loads `cicero/fixtures/starter_forums.json`. Startup leaves an existing database untouched. Existing installations should back up their database before updating from older revisions that tracked this file.
 
 
 To run locally:

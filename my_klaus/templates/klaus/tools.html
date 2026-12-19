@@ -1,0 +1,58 @@
+{% extends 'klaus/skeleton.html' %}
+{% load url from future %}
+
+{% block title %}Git Tools{% endblock %}
+{% block content %}
+<link rel="stylesheet" href="/css/klaus/klaus.css">
+<a href="{% url 'klaus:git-list' %}">{{ KLAUS_SITE_NAME }}</a> »
+<h2>Git Tools</h2>
+<form id="git-tools" method="post" action="{% url 'klaus:git-tools' %}">
+    {% csrf_token %}
+    <button type="button" value="scan">Check all repositories</button>
+    <button type="button" value="cleanup" data-confirm="Remove obsolete indexed files and old temporary packs across all repositories?">Clean up disk space</button>
+    <button type="button" value="registry" data-confirm="Repair Git registrations and remove verified orphaned records, their comments, and empty failed repository directories?">Repair Git registry</button>
+</form>
+<p>Damaged repositories and untracked files are reported for manual review.</p>
+<p id="git-tools-progress" role="status"></p>
+<ul id="git-tools-results">
+    {% for target in targets %}
+        <li data-name="{{ target }}"><strong>{{ target }}</strong><p></p></li>
+    {% empty %}
+        <li>No Git directories or database entries found.</li>
+    {% endfor %}
+</ul>
+<script>
+    (function () {
+        var form = document.getElementById('git-tools');
+        var buttons = Array.from(form.querySelectorAll('button'));
+        var entries = Array.from(document.querySelectorAll('#git-tools-results [data-name]'));
+        var progress = document.getElementById('git-tools-progress');
+
+        buttons.forEach(function (button) {
+            button.disabled = !entries.length;
+            button.addEventListener('click', async function () {
+                if (button.dataset.confirm && !window.confirm(button.dataset.confirm)) return;
+                buttons.forEach(function (item) { item.disabled = true; });
+                entries.forEach(function (entry) { entry.querySelector('p').textContent = ''; });
+                for (var index = 0; index < entries.length; index++) {
+                    var entry = entries[index];
+                    var result = entry.querySelector('p');
+                    var data = new FormData(form);
+                    data.set('name', entry.dataset.name);
+                    data.set('action', button.value);
+                    progress.textContent = (index + 1) + ' / ' + entries.length + ' — ' + entry.dataset.name;
+                    try {
+                        var response = await fetch(form.action, {method: 'POST', body: data});
+                        if (!response.ok) throw new Error('HTTP ' + response.status);
+                        result.textContent = (await response.json()).join(' ');
+                    } catch (error) {
+                        result.textContent = 'Request failed. ' + error.message;
+                    }
+                }
+                progress.textContent = 'Finished checking ' + entries.length + ' entries.';
+                buttons.forEach(function (item) { item.disabled = false; });
+            });
+        });
+    })();
+</script>
+{% endblock %}

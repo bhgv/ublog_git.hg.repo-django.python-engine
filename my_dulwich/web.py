@@ -223,15 +223,20 @@ class _LengthLimitedFile(object):
             return b''
         if size == -1 or size > self._bytes_avail:
             size = self._bytes_avail
-        self._bytes_avail -= size
-        return self._input.read(size)
+        data = self._input.read(size)
+        self._bytes_avail -= len(data)
+        return data
 
     # TODO: support more methods as necessary
 
 
 def handle_service_request(req, backend, mat):
     service = mat.group().lstrip('/')
-    logger.info('Handling service request for %s', service)
+    logger.info('Handling service request for %s; content_length=%r; '
+                'transfer_encoding=%r; input_terminated=%r', service,
+                req.environ.get('CONTENT_LENGTH'),
+                req.environ.get('HTTP_TRANSFER_ENCODING'),
+                req.environ.get('wsgi.input_terminated'))
     handler_cls = req.handlers.get(service.encode('ascii'), None)
     if handler_cls is None:
         yield req.forbidden('Unsupported service')

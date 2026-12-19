@@ -1,0 +1,68 @@
+[
+  {
+    "model": "cicero.forum",
+    "pk": 1,
+    "fields": {
+      "slug": "drafts",
+      "name": "Наброски статей",
+      "group": "Черновики",
+      "ordering": 0,
+      "is_forum": true
+    }
+  },
+  {
+    "model": "cicero.forum",
+    "pk": 2,
+    "fields": {
+      "slug": "agd-doc-syms",
+      "name": "Agd символы",
+      "group": "Справка форума",
+      "ordering": 0,
+      "is_forum": false
+    }
+  },
+  {
+    "model": "cicero.forum",
+    "pk": 3,
+    "fields": {
+      "slug": "agd-doc-sript",
+      "name": "Agd операторы скриптов",
+      "group": "Справка форума",
+      "ordering": 0,
+      "is_forum": false
+    }
+  },
+  {
+    "model": "cicero.forum",
+    "pk": 4,
+    "fields": {
+      "slug": "agd-doc-cmd-base",
+      "name": "Agd основные команды",
+      "group": "Справка форума",
+      "ordering": 0,
+      "is_forum": false
+    }
+  },
+  {
+    "model": "cicero.forum",
+    "pk": 5,
+    "fields": {
+      "slug": "agd-doc-mods",
+      "name": "Agd модульная система",
+      "group": "Справка форума",
+      "ordering": 0,
+      "is_forum": false
+    }
+  },
+  {
+    "model": "cicero.forum",
+    "pk": 6,
+    "fields": {
+      "slug": "heap",
+      "name": "тестовая ветка",
+      "group": "Для тестов",
+      "ordering": 0,
+      "is_forum": true
+    }
+  }
+]

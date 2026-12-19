@@ -10,6 +10,12 @@
 
 <link rel="stylesheet" href="/css/klaus/klaus.css" type="text/css" charset="utf-8">
 
+{% if can_use_git_tools %}
+<div style="text-align: center; margin: 0.75em 0;">
+    [ <a href="{% url 'klaus:git-tools' %}">Tools</a> ]
+</div>
+{% endif %}
+
 <a href="{% url 'klaus:git-list' %}">
     {{ KLAUS_SITE_NAME }}
 </a>
@@ -31,7 +37,7 @@
 <ol class=repolist>
     {% for repo in repos %} {% with last_updated_at=repo.get_last_updated_at description=repo.get_description %}
     <li class="topics">
-        <a {% if last_updated_at %} href="{% url 'klaus:history' repo=repo.name %}" {% endif %}>
+        <a href="{% url 'klaus:history' repo=repo.name %}">
             <div class=name>{{ repo.name }}</div>
             {% if description %}
             <div class=description>{{ description }}</div>

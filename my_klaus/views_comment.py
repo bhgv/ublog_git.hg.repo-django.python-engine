@@ -1,14 +1,26 @@
+import os
+import shutil
+import tempfile
+from logging import getLogger
+
 #from my_django.http import HttpResponse
 from my_django.http import HttpResponseNotAllowed, HttpResponseNotModified, HttpResponse, HttpResponseRedirect, HttpResponseForbidden, HttpResponseBadRequest, Http404
 
 from my_django.contrib.auth.forms import AuthenticationForm
+from my_django.core.urlresolvers import reverse
+from my_django.db import transaction
+from my_django.shortcuts import get_object_or_404
 
-from my_django.views.decorators.csrf import csrf_exempt
+from my_django.views.decorators.csrf import csrf_exempt, csrf_protect
+from my_django.views.decorators.http import require_POST
 from my_sh import sh
 from my_sh.sh.contrib import git
 from my_klaus.models import Repo, Comment
 from my_django.conf import settings
-from my_klaus.repo import fresh_repo_list
+from my_klaus import self_repo_name
+from my_klaus.repo import RepoManager, fresh_repo_list, repo_lock
+
+logger = getLogger(__name__)
 
 
 def post_redirect(request):
@@ -66,53 +78,82 @@ def clone_repo(request):
     data = request.POST
     repo_url = data['repo_url']
     repo_home = settings.REPO_HOME
-    sh.cd(repo_home)
-    try:
-        git.clone(repo_url)
-    except:
-        sh.mkdir(repo_url)
-        sh.cd(repo_url)
-        git.init()
-    fresh_repo_list()
-    repo_name = repo_url.split('/')[-1][:-4]
-    Repo.objects.create(name=repo_name,url=repo_url)
+    # A single directory name creates a repository; other inputs clone one.
+    is_local_name = (repo_url not in ('', '.', '..') and
+                     '/' not in repo_url and '\\' not in repo_url and
+                     ':' not in repo_url and not repo_url.startswith('-'))
+    with repo_lock('write'):
+        if is_local_name:
+            repo_path = os.path.join(repo_home, repo_url)
+            if os.path.exists(repo_path):
+                return HttpResponseBadRequest('Repository already exists')
+            os.mkdir(repo_path)
+            git.init(_cwd=repo_path)
+        else:
+            if not repo_url or repo_url.startswith('-') or repo_url in ('.', '..'):
+                return HttpResponseBadRequest('Invalid repository name or URL')
+            try:
+                git.clone(repo_url, _cwd=repo_home)
+            except sh.ErrorReturnCode:
+                return HttpResponseBadRequest('Clone failed; check URL and access')
+        fresh_repo_list()
     #return HttpResponse('ok')
     return HttpResponseRedirect(post_redirect(request))
 
 
-@csrf_exempt
-@login_required
-def update_settings(request, *args, **kwargs):
-    data = request.POST
-    owners = data['perm_owners']
-    readers = data['perm_readers']
-    writers = data['perm_writers']
-    
-    repo_url = data['repo_url'] # or 
-    repo_name = kwargs['repo']
+@require_POST
+@csrf_protect
+def update_settings(request, repo):
+    git_repo = RepoManager.get_repo(repo)
+    with repo_lock('registry'):
+        repo_obj = get_object_or_404(Repo, url=git_repo)
+        if not repo_obj.can_manage(request.user, allow_moderator=True):
+            return HttpResponseForbidden('Only repository managers can update Git settings.')
+        repo_obj.users_owner = '\n'.join(request.POST['perm_owners'].splitlines())
+        repo_obj.users_read = '\n'.join(request.POST['perm_readers'].splitlines())
+        repo_obj.users_write = '\n'.join(request.POST['perm_writers'].splitlines())
+        repo_obj.save()
+    return HttpResponseRedirect(reverse('klaus:settings', kwargs={'repo': repo}))
+
+
+@require_POST
+@csrf_protect
+def delete_repo(request, repo):
+    if not request.user.is_authenticated() or repo == self_repo_name:
+        return HttpResponseForbidden('This repository cannot be deleted.')
+
+    with repo_lock('write'):
+        git_repo = RepoManager.get_repo(repo)
+        with repo_lock('registry'):
+            repo_obj = get_object_or_404(Repo, url=git_repo)
+            if not repo_obj.can_manage(request.user):
+                return HttpResponseForbidden('Only the owner or an administrator can delete this Git.')
+            version = git_repo.deletion_version()
+            if version is None:
+                return HttpResponseForbidden('This repository cannot be deleted.')
+            if (request.POST.get('repo_id') != str(repo_obj.pk)
+                    or request.POST.get('deletion_version') != version):
+                return HttpResponseBadRequest('The repository has changed. Open Settings again to confirm deletion.')
+
+            staging_dir = tempfile.mkdtemp(prefix='.delete-', dir=settings.REPO_HOME)
+            staged_repo = os.path.join(staging_dir, 'repository')
+            try:
+                os.rename(git_repo.path, staged_repo)
+            except OSError:
+                os.rmdir(staging_dir)
+                raise
+            try:
+                with transaction.commit_on_success():
+                    repo_obj.delete()
+            except Exception:
+                os.rename(staged_repo, git_repo.path)
+                os.rmdir(staging_dir)
+                raise
+
+    # The registry no longer sees this directory, even if cleanup takes time.
     try:
-        from cicero.models import Profile
-        
-        repo_obj = Repo.objects.get(name=repo_name)
-
-        profile = request.user.cicero_profile
-        
-        is_banned = profile.is_banned
-        if is_banned:
-            return HttpResponseRedirect(post_redirect(request))
-        
-        is_superuser = profile.user.is_superuser
-        is_moderator = profile.moderator
-
-        uowners = repo_obj.users_owner.split('\n')
-        
-        if is_superuser or is_moderator or (user in uowners):
-            repo_obj.users_owner = owners
-            repo_obj.users_read = readers
-            repo_obj.users_write = writers
-            repo_obj.save()
-            
-    except:
-        pass
-    #return HttpResponse('ok')
-    return HttpResponseRedirect(post_redirect(request))
+        shutil.rmtree(staging_dir)
+    except OSError:
+        logger.exception('Could not remove staged Git repository %s', staged_repo)
+        return HttpResponse('The repository was unlisted, but some files could not be deleted.', status=500)
+    return HttpResponseRedirect(reverse('klaus:git-list'))

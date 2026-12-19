@@ -33,7 +33,10 @@
     <div class="summary separated-by-dots">
         <span>
         {{ summary.nfiles }} changed file(s)
-        with <span class=additions>{{ summary.nadditions }} addition(s)</span> and <span class=deletions>{{ summary.ndeletions }} deletion(s)</span>.
+        {% if summary.partial %}
+        {{ summary.nskipped }} diff(s) omitted. Displayed diffs contain
+        {% else %}with{% endif %}
+        <span class=additions>{{ summary.nadditions }} addition(s)</span> and <span class=deletions>{{ summary.ndeletions }} deletion(s)</span>.
         </span>
         <span>
         <a href="">Raw diff</a>
@@ -93,7 +96,15 @@
         </table>
 
         {% else %}
-        <div class=binarydiff>Binary diff not shown</div>
+        <div class=binarydiff>
+            {% if file.skip_reason %}{{ file.skip_reason }}{% else %}No textual changes.{% endif %}
+            {% if file.download_new %}
+            <a href="{% url 'klaus:raw' repo=repo.name rev=rev path=file.new_filename %}?download=1">Download new file</a>
+            {% endif %}
+            {% if file.download_old %}
+            <a href="{% url 'klaus:raw' repo=repo.name rev=file.old_rev path=file.old_filename %}?download=1">Download previous file</a>
+            {% endif %}
+        </div>
         {% endif %} {% endwith %} {% endfor %}
     </div>
 

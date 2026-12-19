@@ -38,28 +38,28 @@ class Profile(models.Model):
     last_post = models.DateField(auto_now=False, blank=True, null=True)
     last_edit = models.DateField(auto_now=False, blank=True, null=True)
     # --
-    max_posts = models.IntegerField()
-    today_posts = models.IntegerField()
+    max_posts = models.IntegerField(default=1)
+    today_posts = models.IntegerField(default=0)
     # --
-    max_topics = models.IntegerField()
-    today_topics = models.IntegerField()
+    max_topics = models.IntegerField(default=1)
+    today_topics = models.IntegerField(default=0)
     # --
-    max_edits = models.IntegerField()
-    today_edits = models.IntegerField()
+    max_edits = models.IntegerField(default=0)
+    today_edits = models.IntegerField(default=0)
     # --
-    total_posts = models.IntegerField()
-    carma = models.IntegerField()
-    today_change_carmas = models.IntegerField()
-    max_change_carmas = models.IntegerField()
+    total_posts = models.IntegerField(default=0)
+    carma = models.IntegerField(default=0)
+    today_change_carmas = models.IntegerField(default=0)
+    max_change_carmas = models.IntegerField(default=0)
     # --
     last_ip = models.IPAddressField(default='127.0.0.1')
     user_agent = models.CharField(max_length=255, default='')
     # --
     registered_ip = models.IPAddressField(default='127.0.0.1')
-    registered_date = models.DateField(auto_now=False)
+    registered_date = models.DateField(default=date.today)
     # --
-    max_repos = models.IntegerField()
-    used_repos = models.IntegerField()
+    max_repos = models.IntegerField(default=0)
+    used_repos = models.IntegerField(default=0)
 
     #def __unicode__(self):
     #    try:

@@ -1,20 +1,35 @@
 # -*- coding: utf-8 -*-
 import os
 import stat
+import json
+import logging
+from subprocess import CalledProcessError
 
 from my_django.conf import settings
-from my_django.http import HttpResponse
+from my_django.http import HttpResponse, HttpResponseForbidden
+from my_django.shortcuts import get_object_or_404
+from my_django.views.decorators.csrf import csrf_protect
 from my_django.views.generic import TemplateView
 
 from my_dulwich.objects import Blob
 import my_dulwich.web
 
 from my_klaus import markup, utils
+from my_klaus.maintenance import inspect_repository, maintenance_targets
 from my_klaus.highlighting import highlight_or_render
 
 from my_klaus.utils import parent_directory, subpaths, guess_is_binary, guess_is_image
 from my_klaus.repo import RepoManager, RepoException
 from my_klaus.models import Comment, Repo
+
+logger = logging.getLogger(__name__)
+
+
+def can_use_git_tools(user):
+    if not (user.is_authenticated() and user.is_active and user.is_superuser):
+        return False
+    profile = getattr(user, 'cicero_profile', None)
+    return not (profile and profile.is_banned)
 
 
 class KlausContextMixin(object):
@@ -50,24 +65,44 @@ class RepoListView(KlausTemplateView):
                                   reverse=reverse)
         repos2 = []
         for repo in repos:
-            repo_obj = Repo.objects.get(url=repo)
             try:
-                if repo_obj is not None:
-                    is_may_read = repo_obj.users_read == '' and repo_obj.users_write == ''
-                    if not is_may_read:
-                        uowners = repo_obj.users_owner.split('\n')
-                        ureaders = repo_obj.users_read.split('\n')
-                        uwriters = repo_obj.users_write.split('\n')
-                
-                        user = self.request.user.username
-                        is_may_read = user != '' and ((user in uowners) or (user in uwriters) or (user in ureaders))
-                    if is_may_read:
-                        repos2.append(repo)
-            except Exception:
+                repo_obj = Repo.objects.get(url=repo)
+            except Repo.DoesNotExist:
+                continue
+            if repo_obj.can_read(self.request.user):
                 repos2.append(repo)
         
         context['repos'] = repos2
+        context['can_use_git_tools'] = can_use_git_tools(self.request.user)
         return context
+
+
+class ToolsView(KlausTemplateView):
+    template_name = 'klaus/tools.html'
+
+    def dispatch(self, request, *args, **kwargs):
+        if not can_use_git_tools(request.user):
+            return HttpResponseForbidden('Git Tools requires an administrator.')
+        return super(ToolsView, self).dispatch(request, *args, **kwargs)
+
+    def get_context_data(self, **context):
+        context = super(ToolsView, self).get_context_data(**context)
+        context['targets'] = maintenance_targets()
+        return context
+
+    def post(self, request, *args, **kwargs):
+        action, name = request.POST.get('action'), request.POST.get('name')
+        if action not in ('scan', 'cleanup', 'registry') or not name:
+            return HttpResponse('Unknown maintenance action or repository.', status=400)
+        try:
+            messages = inspect_repository(name, action, request.user.username)
+        except CalledProcessError as error:
+            messages = ['Git reported an error. Review the repository before retrying.',
+                        error.output.decode('utf-8', 'replace')[-2000:] if error.output else '']
+        except (ValueError, OSError, IOError):
+            logger.exception('Git maintenance failed for %r', name)
+            messages = ['Maintenance stopped for this entry. Check the server log for details.']
+        return HttpResponse(json.dumps(messages), content_type='application/json')
 
 
 class BaseRepoView(KlausTemplateView):
@@ -88,66 +123,26 @@ class BaseRepoView(KlausTemplateView):
     "required by templates"
 
     def get_context_data(self, **ctx):
-        is_may_read = False
-        is_owner = False
         context = super(BaseRepoView, self).get_context_data(**ctx)
         repo = RepoManager.get_repo(self.kwargs['repo'])
-        #repo_url = repo.get_config()._values[(b'remote',b'origin')][b'url'].decode()
-        conf_vals = repo.get_config()._values
-        if conf_vals.has_key(b'remote'):
-            repo_url = repo.get_config()._values[(b'remote',b'origin')][b'url'].decode()
-        else:
-            repo_url = None
+        repo_obj = get_object_or_404(Repo, url=repo)
+        user = self.request.user
+        is_owner = repo_obj.can_manage(user, allow_moderator=True)
+        is_may_read = is_owner or repo_obj.can_read(user)
+
+        path = self.kwargs.get('path', '')
+        context.update(view=self.view_name, repo=repo, repo_url=repo, repo_obj=repo_obj,
+                       path=path, is_may_read=is_may_read, is_owner=is_owner,
+                       is_settings=False)
+        if not is_may_read:
+            return context
+
         rev = self.kwargs.get('rev')
-        path = self.kwargs.get('path','')
-        if repo_url is not None:
-            repo_obj = Repo.objects.get(url=repo_url)
-        else:
-            repo_obj = Repo.objects.get(url=repo) #None
-            repo_url = repo
-        
-        try:
-            if repo_obj is not None:
-                user = self.request.user.username
-                
-                profile = None
-                is_superuser = False
-                is_moderator = False
-                is_banned = False
-                
-                try:
-                    profile = self.request.user.cicero_profile
-                    is_superuser = profile.user.is_superuser
-                    is_moderator = profile.moderator
-                    is_banned = profile.is_banned
-                except:
-                    pass
-                    
-                is_owner = is_superuser or is_moderator
-                is_may_read = is_owner or (repo_obj.users_read == '' and repo_obj.users_write == '')
-                if not is_may_read:
-                    uowners = repo_obj.users_owner.split('\n')
-                    ureaders = repo_obj.users_read.split('\n')
-                    uwriters = repo_obj.users_write.split('\n')
-                    
-                    print "prof=%r, is_banned=%r, is_moder=%r, is_super=%r" % (profile, is_banned, is_moderator, is_superuser,)
-                    is_may_read = (not is_banned) and user != '' and ((user in uowners) or (user in uwriters) or (user in ureaders))
-                    is_owner = (not is_banned) and user != '' and (user in uowners)
-                if not is_may_read:
-                    context.update({
-                        'view': self.view_name,
-                        'is_may_read': False,
-                        'is_owner': False,
-                        'is_settings': False,
-                    })
-                    context['csid'] = context['commit'].id.decode()
-                    return context
-        except Exception:
-            pass
-        
         if rev is None:
             rev = repo.get_default_branch()
             if rev is None:
+                if self.view_name in ('history', 'settings') and not path:
+                    return context
                 raise RepoException("Empty repository")
         try:
             commit = repo.get_commit(rev)
@@ -159,20 +154,12 @@ class BaseRepoView(KlausTemplateView):
         except KeyError:
             raise RepoException("File not found")
         context.update({
-            'view': self.view_name,
-            'repo': repo,
-            'repo_url':repo_url,
-            'repo_obj':repo_obj,
             'rev': rev,
             'commit': commit,
             'branches': repo.get_branch_names(exclude=rev),
             'tags': repo.get_tag_names(),
-            'path': path,
             'blob_or_tree': blob_or_tree,
             'subpaths': list(subpaths(path)) if path else None,
-            'is_may_read': is_may_read,
-            'is_owner': is_owner,
-            'is_settings': False,
         })
         context['csid'] = context['commit'].id.decode()
         return context
@@ -186,7 +173,8 @@ class TreeViewMixin(object):
     """
     def get_context_data(self, **ctx):
         context = super(TreeViewMixin, self).get_context_data(**ctx)
-        context['root_tree'] = self.listdir(context)
+        if 'commit' in context:
+            context['root_tree'] = self.listdir(context)
         return context
 
     def listdir(self, context):
@@ -216,7 +204,7 @@ class HistoryView(TreeViewMixin, BaseRepoView):
 
     def get_context_data(self, **ctx):
         context = super(HistoryView, self).get_context_data(**ctx)
-        if not context['is_may_read']:
+        if 'commit' not in context:
             return context
         page = context['page'] = int(self.request.GET.get('page', 0))
 
@@ -323,7 +311,13 @@ class RawView(BlobViewMixin, BaseRepoView):
     def dispatch(self, *args, **kwargs):
         self.kwargs = kwargs
         context = self.get_context_data()
-        return HttpResponse(context['blob_or_tree'].chunked)
+        if 'blob_or_tree' not in context:
+            return HttpResponseForbidden('This repository is private.')
+        response = HttpResponse(context['blob_or_tree'].chunked)
+        if self.request.GET.get('download') == '1':
+            response['Content-Type'] = 'application/octet-stream'
+            response['Content-Disposition'] = 'attachment'
+        return response
 
 
 class CommitView(BaseRepoView):
@@ -346,26 +340,26 @@ class SettingsView(BaseRepoView):
     template_name = 'klaus/view_settings.html'
     view_name = 'settings'
 
+    def get(self, request, *args, **kwargs):
+        context = self.get_context_data(**kwargs)
+        if not context['is_owner']:
+            return HttpResponseForbidden('Only repository managers can open Git settings.')
+        return self.render_to_response(context)
+
     def get_context_data(self, **ctx):
         context = super(SettingsView, self).get_context_data(**ctx)
-        repo_url = context['repo_url']
-        try:
-            repo_obj = Repo.objects.get(url=repo_url)
-            
-            context['perm_owners'] = repo_obj.users_owner
-            context['perm_readers'] = repo_obj.users_read
-            context['perm_writers'] = repo_obj.users_write
-        except:
-            pass
-        context.update({
-            'is_settings': True,
-        })
+        repo_obj = context['repo_obj']
+        context.update(perm_owners=repo_obj.users_owner, perm_readers=repo_obj.users_read,
+                       perm_writers=repo_obj.users_write, is_settings=True)
+        if repo_obj.can_manage(self.request.user):
+            context['deletion_version'] = context['repo'].deletion_version()
         return context
 
 
 repo_list = RepoListView.as_view()
+tools = csrf_protect(ToolsView.as_view())
 history = HistoryView.as_view()
 commit = CommitView.as_view()
 blob = BlobView.as_view()
 raw = RawView.as_view()
-settings = SettingsView.as_view()
+settings = csrf_protect(SettingsView.as_view())

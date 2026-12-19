@@ -1,6 +1,8 @@
 #!/usr/bin/env python
 
-from my_django.core.management import execute_manager
+import sys
+
+from my_django.core.management import execute_manager, setup_environ
 try:
     import settings # Assumed to be in the same directory.
 except ImportError:
@@ -9,4 +11,8 @@ except ImportError:
     sys.exit(1)
 
 if __name__ == "__main__":
+    if sys.argv[1:2] in (['runserver'], ['createsuperuser']):
+        from initialize_starter_database import ensure_starter_database
+        setup_environ(settings, original_settings_path=settings.__name__)
+        ensure_starter_database()
     execute_manager(settings)

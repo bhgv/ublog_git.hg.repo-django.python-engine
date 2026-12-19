@@ -691,12 +691,19 @@ class DiskObjectStore(PackBasedObjectStore):
             objects/pack directory.
         """
         fd, path = tempfile.mkstemp(dir=self.path, prefix='tmp_pack_')
-        with os.fdopen(fd, 'w+b') as f:
-            indexer = PackIndexer(f, resolve_ext_ref=self.get_raw)
-            copier = PackStreamCopier(read_all, read_some, f,
-                                      delta_iter=indexer)
-            copier.verify()
-            return self._complete_thin_pack(f, path, copier, indexer)
+        try:
+            with os.fdopen(fd, 'w+b') as f:
+                indexer = PackIndexer(f, resolve_ext_ref=self.get_raw)
+                copier = PackStreamCopier(read_all, read_some, f,
+                                          delta_iter=indexer)
+                copier.verify()
+                return self._complete_thin_pack(f, path, copier, indexer)
+        finally:
+            try:
+                os.unlink(path)
+            except OSError as error:
+                if error.errno != errno.ENOENT:
+                    raise
 
     def move_in_pack(self, path):
         """Move a specific file containing a pack into the pack directory.

@@ -14,8 +14,10 @@
 
 <span>
     <a href="{% url 'klaus:history' repo=repo.name %}">{{ repo.name }}</a>
+    {% if rev %}
     <span class=slash>/</span>
     <a href="{% url 'klaus:history' repo=repo.name rev=rev %}">{{ rev }}</a>
+    {% endif %}
 </span>
 <span>»</span>
 
@@ -39,10 +41,11 @@
 {% if is_owner %}
 &nbsp;&nbsp;
 <span>
-[&nbsp;<a href="{% url 'klaus:history' repo=repo.name %}settings/">Settings</a>&nbsp;]
+[&nbsp;<a href="{% url 'klaus:settings' repo=repo.name %}">Settings</a>&nbsp;]
 </span>
 {% endif %}
 
+{% if rev %}
 <span class=branch-selector>
     <span>{{ rev|shorten_sha1 }}</span>
     <div>
@@ -64,6 +67,7 @@
         {% endif %}
     </div>
 </span>
+{% endif %}
 {% endif %}
 
 </div>
